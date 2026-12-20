@@ -1,0 +1,7 @@
+node_modules/
+.browser-profile/
+cookies.json
+.env
+.idea/
+.junie/
+*.lnk
