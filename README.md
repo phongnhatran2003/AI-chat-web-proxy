@@ -22,7 +22,7 @@
   - [Overview](#overview)
   - [Requirements](#requirements)
   - [Install and run](#install-and-run)
-  - [Connect Koharu](#connect-koharu)
+  - [Connect OpenAI-compatible apps](#connect-openai-compatible-apps)
   - [Configuration](#configuration)
   - [HTTP API](#http-api)
   - [Windows launcher](#windows-launcher)
@@ -33,7 +33,7 @@
   - [Tổng quan](#tổng-quan)
   - [Yêu cầu](#yêu-cầu)
   - [Cài đặt và khởi chạy](#cài-đặt-và-khởi-chạy)
-  - [Kết nối Koharu](#kết-nối-koharu)
+  - [Kết nối ứng dụng OpenAI-compatible](#kết-nối-ứng-dụng-openai-compatible)
   - [Cấu hình](#cấu-hình)
   - [HTTP API](#http-api-1)
   - [Launcher Windows](#launcher-windows)
@@ -56,7 +56,7 @@ The `model` value selects the provider route only. It does **not** select a mode
 
 ```mermaid
 flowchart LR
-    A[Local client / Koharu] -->|POST /v1/chat/completions| B[Express :3000]
+    A[OpenAI-compatible app] -->|POST /v1/chat/completions| B[Express :3000]
     B --> C[Sequential request queue]
     C --> D[Puppeteer + shared Chrome]
     D -->|model starts with gemini| E[Gemini Temporary Chat]
@@ -105,10 +105,10 @@ The proxy starts Chrome with a dedicated user-data directory by default. Sign in
 
 The HTTP API listens on `127.0.0.1:3000` by default. Stop a manually started proxy with `Ctrl+C` in its terminal.
 
-### Connect Koharu
+### Connect OpenAI-compatible apps
 
-1. Start the proxy and wait until it is ready **before** opening or refreshing the model list in Koharu. Koharu fetches OpenAI-compatible models from the configured server; it cannot discover them while the proxy is stopped.
-2. In Koharu's OpenAI-compatible provider settings, use this base URL:
+1. Start the proxy and wait until it is ready **before** opening or refreshing the model list in your application. OpenAI-compatible apps fetch models from the configured server and cannot discover them while the proxy is stopped.
+2. Select the OpenAI-compatible provider/API option in the app and set this base URL:
 
    ```text
    http://localhost:3000/v1
@@ -117,7 +117,7 @@ The HTTP API listens on `127.0.0.1:3000` by default. Stop a manually started pro
 3. Refresh/load the models. The proxy advertises `gpt-4o` and `gemini`.
 4. Choose `gemini` for Gemini Temporary Chat or `gpt-4o` for ChatGPT Temporary Chat, then run your task. Do not configure a second port for Gemini; provider selection is based on the model name.
 
-If Koharu was opened before the proxy started, refresh the model list or reopen the provider settings after the proxy is ready.
+If the app was opened before the proxy started, refresh the model list or reopen the provider settings after the proxy is ready.
 
 ### Configuration
 
@@ -218,7 +218,7 @@ The launcher is Windows-specific, always uses port `3000`, expects `fnm.exe` at 
 
 | Symptom | What to check |
 | --- | --- |
-| Koharu cannot connect or shows no models | Start the proxy first, confirm `http://127.0.0.1:3000/status` responds, then refresh Koharu's model list. Verify its base URL is `http://localhost:3000/v1`. |
+| An OpenAI-compatible app cannot connect or shows no models | Start the proxy first, confirm `http://127.0.0.1:3000/status` responds, then refresh the app's model list. Verify its base URL is `http://localhost:3000/v1`. |
 | `GET /status` returns `503` | Check the proxy console, Chrome window, network access, and ChatGPT sign-in. |
 | Gemini reports not ready | Sign in to Gemini in the Chrome profile controlled by the proxy, then check `GET /status?provider=gemini`. Confirm Temporary Chat is available for that account. |
 | The Windows launcher reports a port conflict | Check whether another process is already listening on `3000` or `9222`. The launcher intentionally leaves it untouched; close that process yourself only if you know it is safe. |
@@ -270,7 +270,7 @@ Trường `model` chỉ chọn nhánh provider, **không** chọn model bên tro
 
 ```mermaid
 flowchart LR
-    A[Ứng dụng cục bộ / Koharu] -->|POST /v1/chat/completions| B[Express :3000]
+    A[Ứng dụng OpenAI-compatible] -->|POST /v1/chat/completions| B[Express :3000]
     B --> C[Hàng đợi tuần tự]
     C --> D[Puppeteer + Chrome dùng chung]
     D -->|model bắt đầu bằng gemini| E[Gemini Temporary Chat]
@@ -319,10 +319,10 @@ Mặc định proxy khởi chạy Chrome với một thư mục dữ liệu riê
 
 Mặc định HTTP API lắng nghe tại `127.0.0.1:3000`. Dừng proxy chạy trực tiếp bằng `Ctrl+C` trong terminal.
 
-### Kết nối Koharu
+### Kết nối ứng dụng OpenAI-compatible
 
-1. Khởi chạy proxy và chờ proxy sẵn sàng **trước khi** mở hoặc làm mới danh sách model trong Koharu. Koharu tải model từ máy chủ OpenAI-compatible đã cấu hình; khi proxy chưa chạy thì Koharu không thể nhận diện model.
-2. Trong cài đặt provider OpenAI-compatible của Koharu, nhập Base URL:
+1. Khởi chạy proxy và chờ proxy sẵn sàng **trước khi** mở hoặc làm mới danh sách model trong ứng dụng. Các ứng dụng OpenAI-compatible tải model từ máy chủ đã cấu hình và không thể nhận diện model khi proxy chưa chạy.
+2. Chọn tùy chọn provider/API OpenAI-compatible trong ứng dụng và nhập Base URL:
 
    ```text
    http://localhost:3000/v1
@@ -331,7 +331,7 @@ Mặc định HTTP API lắng nghe tại `127.0.0.1:3000`. Dừng proxy chạy t
 3. Làm mới/tải danh sách model. Proxy công bố `gpt-4o` và `gemini`.
 4. Chọn `gemini` để dùng Gemini Temporary Chat hoặc `gpt-4o` để dùng ChatGPT Temporary Chat, sau đó chạy tác vụ. Không cần cấu hình cổng thứ hai cho Gemini; provider được chọn theo tên model.
 
-Nếu Koharu được mở trước khi proxy chạy, hãy làm mới danh sách model hoặc mở lại cài đặt provider sau khi proxy đã sẵn sàng.
+Nếu ứng dụng được mở trước khi proxy chạy, hãy làm mới danh sách model hoặc mở lại cài đặt provider sau khi proxy đã sẵn sàng.
 
 ### Cấu hình
 
@@ -432,7 +432,7 @@ Launcher chỉ dành cho Windows, luôn dùng cổng `3000`, yêu cầu `fnm.exe
 
 | Hiện tượng | Cần kiểm tra |
 | --- | --- |
-| Koharu không kết nối hoặc không thấy model | Khởi chạy proxy trước, xác nhận `http://127.0.0.1:3000/status` phản hồi, sau đó làm mới danh sách model Koharu. Kiểm tra Base URL là `http://localhost:3000/v1`. |
+| Ứng dụng OpenAI-compatible không kết nối hoặc không thấy model | Khởi chạy proxy trước, xác nhận `http://127.0.0.1:3000/status` phản hồi, sau đó làm mới danh sách model trong ứng dụng. Kiểm tra Base URL là `http://localhost:3000/v1`. |
 | `GET /status` trả `503` | Kiểm tra console proxy, cửa sổ Chrome, kết nối mạng và trạng thái đăng nhập ChatGPT. |
 | Gemini báo chưa sẵn sàng | Đăng nhập Gemini trong hồ sơ Chrome proxy đang điều khiển, sau đó kiểm tra `GET /status?provider=gemini`. Xác nhận tài khoản có Temporary Chat. |
 | Launcher Windows báo xung đột cổng | Kiểm tra có tiến trình khác đang lắng nghe ở `3000` hoặc `9222`. Launcher cố ý không đụng tới process đó; chỉ tự đóng nếu bạn biết chắc là an toàn. |
