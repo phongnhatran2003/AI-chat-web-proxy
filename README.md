@@ -83,7 +83,7 @@ The proxy starts Chrome with a dedicated user-data directory by default. Sign in
 
 ### Demo video
 
-https://github.com/user-attachments/assets/c0ec8ee1-c669-482d-98e3-3c0b0c3b10e7
+https://github.com/user-attachments/assets/0ab10d28-4837-4293-95dd-16a9734917c3
 
 ### Install and run
 
@@ -301,7 +301,7 @@ Mặc định proxy khởi chạy Chrome với một thư mục dữ liệu riê
 
 ### Video demo
 
-https://github.com/user-attachments/assets/c0ec8ee1-c669-482d-98e3-3c0b0c3b10e7
+https://github.com/user-attachments/assets/0ab10d28-4837-4293-95dd-16a9734917c3
 
 ### Cài đặt và khởi chạy
 
