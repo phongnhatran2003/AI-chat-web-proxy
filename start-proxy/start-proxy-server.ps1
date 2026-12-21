@@ -108,7 +108,7 @@ function Write-ProxyOutput {
             }
         }
         catch {
-            Write-LauncherLog "Không thể stream log $($source.Path): $($_.Exception.Message)" Yellow
+            Write-LauncherLog "Unable to stream log $($source.Path): $($_.Exception.Message)" Yellow
         }
     }
 }
@@ -262,37 +262,37 @@ function Test-StartedProxyProcess {
 function Test-NodeRuntimeRequirement {
     $packagePath = Join-Path $proxyDir "package.json"
     if (!(Test-Path -LiteralPath $packagePath -PathType Leaf)) {
-        throw "Không tìm thấy package.json trong thư mục dự án: $proxyDir"
+        throw "package.json was not found in the project directory: $proxyDir"
     }
 
     $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
     $engine = [string]$package.engines.node
     if ($engine -notmatch '^\s*>=\s*(\d+)\.(\d+)\.(\d+)') {
-        throw "Không nhận diện được yêu cầu Node.js trong package.json: '$engine'"
+        throw "Could not recognize the Node.js requirement in package.json: '$engine'"
     }
     $minimumVersion = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
 
     $runtimeOutput = @(& $fnm "exec" "--using=$nodeRuntimeVersion" "node" "--version")
     if ($LASTEXITCODE -ne 0) {
-        throw "fnm không chạy được Node.js $nodeRuntimeVersion. Kiểm tra runtime đã cài trong fnm."
+        throw "fnm could not run Node.js $nodeRuntimeVersion. Check that the runtime is installed in fnm."
     }
     $runtimeLine = $runtimeOutput | Where-Object { $_ -match '^v?\d+\.\d+\.\d+' } | Select-Object -Last 1
-    if (!$runtimeLine) { throw "Không đọc được phiên bản Node.js từ fnm: $($runtimeOutput -join ' ')" }
+    if (!$runtimeLine) { throw "Could not read the Node.js version from fnm: $($runtimeOutput -join ' ')" }
 
     $actualVersion = [version](([string]$runtimeLine).TrimStart('v'))
     if ($actualVersion -lt $minimumVersion) {
-        throw "Node.js $actualVersion thấp hơn yêu cầu $engine trong package.json."
+        throw "Node.js $actualVersion is below the package.json requirement $engine."
     }
 
     $runtimePathOutput = @(& $fnm "exec" "--using=$nodeRuntimeVersion" "node" "-p" "process.execPath")
-    if ($LASTEXITCODE -ne 0) { throw "Không đọc được đường dẫn Node.js do fnm quản lý." }
+    if ($LASTEXITCODE -ne 0) { throw "Could not read the fnm-managed Node.js path." }
     $runtimePathLine = $runtimePathOutput | Where-Object { $_ -match '^[A-Za-z]:\\' } | Select-Object -Last 1
     $script:nodeExecutablePath = ([string]$runtimePathLine).Trim()
     if ([string]::IsNullOrWhiteSpace($script:nodeExecutablePath)) {
-        throw "fnm không trả về đường dẫn thực thi Node.js hợp lệ."
+        throw "fnm did not return a valid Node.js executable path."
     }
 
-    Write-LauncherLog "Runtime Node.js $actualVersion đáp ứng package.json ($engine)." Green
+    Write-LauncherLog "Node.js runtime $actualVersion meets the package.json requirement ($engine)." Green
     Write-LauncherLog "Node.js executable: $script:nodeExecutablePath" Gray
 }
 
@@ -354,13 +354,13 @@ public static class ProxyProcessContainment
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
 
-    public static IntPtr CreateKillOnCloseJob()
+    public static IntPtr CreateProcessTrackingJob()
     {
         IntPtr job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
 
         var limits = new ExtendedLimitInformation();
-        limits.BasicLimitInformation.LimitFlags = 0x00002000;
+        limits.BasicLimitInformation.LimitFlags = 0;
         IntPtr buffer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ExtendedLimitInformation)));
         try
         {
@@ -416,8 +416,8 @@ public static class ProxyProcessContainment
     }
 
     try {
-        $script:jobHandle = [ProxyProcessContainment]::CreateKillOnCloseJob()
-        Write-LauncherLog "Windows Job Object created for launcher process containment." Green
+        $script:jobHandle = [ProxyProcessContainment]::CreateProcessTrackingJob()
+        Write-LauncherLog "Windows Job Object created for process tracking." Green
     }
     catch {
         $script:jobHandle = [IntPtr]::Zero
@@ -476,6 +476,78 @@ function Protect-StartedProcessTree {
     }
 }
 
+function Get-ChromeProcessTreeIds {
+    param([Parameter(Mandatory = $true)][object[]]$Processes)
+
+    $chromeProcessIds = New-Object 'System.Collections.Generic.HashSet[int]'
+    $byId = @{}
+    foreach ($item in $Processes) { $byId[[int]$item.ProcessId] = $item }
+
+    foreach ($item in $Processes) {
+        if ([string]$item.Name -ieq "chrome.exe") {
+            [void]$chromeProcessIds.Add([int]$item.ProcessId)
+        }
+    }
+
+    foreach ($item in $Processes) {
+        $parentId = [int]$item.ParentProcessId
+        while ($parentId -gt 0) {
+            if ($chromeProcessIds.Contains($parentId)) {
+                [void]$chromeProcessIds.Add([int]$item.ProcessId)
+                break
+            }
+            if (!$byId.ContainsKey($parentId)) { break }
+            $parentId = [int]$byId[$parentId].ParentProcessId
+        }
+    }
+
+    return ,$chromeProcessIds
+}
+
+function Stop-VerifiedProxyChrome {
+    try {
+        $allProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        $verifiedChrome = @()
+
+        foreach ($current in $allProcesses) {
+            if ([string]$current.Name -ine "chrome.exe") { continue }
+            $commandLine = [string]$current.CommandLine
+            if ($commandLine -notmatch '--remote-debugging-port=9222(?:\s|$)' -or
+                $commandLine -match '(?:^|\s)--type=' -or
+                $commandLine.IndexOf([string]$script:chromeProfilePath, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+                [string]$current.ExecutablePath -ine [string]$script:chromeExecutablePath) {
+                continue
+            }
+
+            $processId = [int]$current.ProcessId
+            if (!$script:ownedProcessIdentities.ContainsKey($processId)) { continue }
+            $identity = $script:ownedProcessIdentities[$processId]
+            $creationTime = ([datetime]$current.CreationDate).ToUniversalTime().Ticks
+            if ($creationTime -eq [long]$identity.CreationTime -and
+                [string]$current.Name -eq [string]$identity.Name -and
+                [string]$current.ExecutablePath -eq [string]$identity.ExecutablePath -and
+                [string]$current.CommandLine -eq [string]$identity.CommandLine) {
+                $verifiedChrome += $current
+            }
+        }
+
+        if ($verifiedChrome.Count -eq 0) {
+            Write-LauncherLog "No proxy-owned Chrome process could be verified; leaving all Chrome processes running." Yellow
+            return
+        }
+
+        foreach ($current in $verifiedChrome) {
+            $processId = [int]$current.ProcessId
+            Write-LauncherLog "Stopping verified proxy-owned Chrome browser PID $processId; unrelated Chrome processes are preserved." Yellow
+            try { Stop-Process -Id $processId -Force -ErrorAction Stop }
+            catch { Write-LauncherLog "Could not stop verified Chrome PID ${processId}: $($_.Exception.Message)" Yellow }
+        }
+    }
+    catch {
+        Write-LauncherLog "Could not verify the proxy-owned Chrome process; leaving Chrome running: $($_.Exception.Message)" Yellow
+    }
+}
+
 function Save-OwnerMarker {
     param([int]$ProcessId)
     $marker = [ordered]@{
@@ -509,6 +581,7 @@ function Stop-OwnedProcessTree {
         $allProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)
         $currentById = @{}
         foreach ($item in $allProcesses) { $currentById[[int]$item.ProcessId] = $item }
+        $protectedChromeIds = Get-ChromeProcessTreeIds -Processes $allProcesses
 
         $ownedIds = @($script:ownedProcessIdentities.Keys | Sort-Object {
             $script:ownedProcessIdentities[[int]$_].CreationTime
@@ -517,6 +590,10 @@ function Stop-OwnedProcessTree {
         foreach ($ownedId in $ownedIds) {
             $ownedId = [int]$ownedId
             if (!$currentById.ContainsKey($ownedId)) { continue }
+            if ($protectedChromeIds.Contains($ownedId)) {
+                Write-LauncherLog "Fallback is preserving proxy Chrome process tree member PID $ownedId." Yellow
+                continue
+            }
             $current = $currentById[$ownedId]
             $identity = $script:ownedProcessIdentities[$ownedId]
             $currentCreationTime = ([datetime]$current.CreationDate).ToUniversalTime().Ticks
@@ -524,17 +601,17 @@ function Stop-OwnedProcessTree {
             if ($currentCreationTime -ne [long]$identity.CreationTime -or
                 [string]$current.Name -ne [string]$identity.Name -or
                 [string]$current.ExecutablePath -ne [string]$identity.ExecutablePath) {
-                Write-LauncherLog "Fallback bỏ qua PID $ownedId vì identity tiến trình đã thay đổi." Yellow
+                Write-LauncherLog "Fallback is skipping PID $ownedId because the process identity has changed." Yellow
                 continue
             }
 
-            Write-LauncherLog "Fallback dừng tiến trình thuộc phiên launcher: $($current.Name), PID $ownedId." Yellow
+            Write-LauncherLog "Fallback is stopping a launcher-owned process: $($current.Name), PID $ownedId." Yellow
             try { Stop-Process -Id $ownedId -Force -ErrorAction Stop }
-            catch { Write-LauncherLog "Không dừng được PID ${ownedId}: $($_.Exception.Message)" Yellow }
+            catch { Write-LauncherLog "Could not stop PID ${ownedId}: $($_.Exception.Message)" Yellow }
         }
     }
     catch {
-        Write-LauncherLog "Không thể xác minh cây tiến trình thuộc launcher: $($_.Exception.Message)" Red
+        Write-LauncherLog "Could not verify the launcher-owned process tree: $($_.Exception.Message)" Red
     }
 }
 
@@ -549,12 +626,12 @@ function Invoke-ProxyCleanup {
     $processCleanupWaitSeconds = if ($urgentConsoleCleanup) { 1 } else { 5 }
 
     Write-Host ""
-    Write-LauncherLog "========== BẮT ĐẦU DỌN DẸP ==========" Yellow
-    Write-LauncherLog "Nguyên nhân: $Reason" Yellow
+    Write-LauncherLog "========== STARTING CLEANUP ==========" Yellow
+    Write-LauncherLog "Reason: $Reason" Yellow
 
     if (!$script:startedByLauncher) {
-        Write-LauncherLog "Không xác nhận được quyền sở hữu Proxy này. Để an toàn, không tự ý kết thúc tiến trình." Yellow
-        Write-LauncherLog "Nếu đây là Proxy còn sót từ phiên chạy cũ, hãy gửi log để xác định PID." Yellow
+        Write-LauncherLog "Could not verify ownership of this Proxy. The process will not be stopped." Yellow
+        Write-LauncherLog "If this is a leftover Proxy from an earlier run, review the logs to identify its PID." Yellow
         return
     }
 
@@ -563,17 +640,17 @@ function Invoke-ProxyCleanup {
     if ($currentListener -and (Test-StartedProxyProcess -ProcessId ([int]$currentListener.OwningProcess))) {
         $script:serverRootPid = [int]$currentListener.OwningProcess
         try { Protect-StartedProcessTree }
-        catch { Write-LauncherLog "Không thể cập nhật danh tính cây process trước shutdown: $($_.Exception.Message)" Yellow }
+        catch { Write-LauncherLog "Could not refresh process-tree identities before shutdown: $($_.Exception.Message)" Yellow }
         try {
-            Write-LauncherLog "Gửi POST /shutdown để server.js gọi closeBrowser()..."
+            Write-LauncherLog "Sending POST /shutdown so server.js can call closeBrowser()..."
             $null = Invoke-RestMethod -Method Post -Uri $shutdownUrl -TimeoutSec $shutdownRequestTimeoutSeconds -ErrorAction Stop
         }
         catch {
-            Write-LauncherLog "Không nhận được phản hồi /shutdown: $($_.Exception.Message)" Yellow
+            Write-LauncherLog "No response received from /shutdown: $($_.Exception.Message)" Yellow
         }
     }
     else {
-        Write-LauncherLog "Port $port không còn thuộc PID Proxy đã nhận diện; bỏ qua /shutdown để tránh tác động tiến trình khác." Yellow
+        Write-LauncherLog "Port $port is no longer owned by the identified Proxy PID; skipping /shutdown to avoid affecting another process." Yellow
     }
 
     $deadline = (Get-Date).AddSeconds($effectiveShutdownGraceSeconds)
@@ -593,7 +670,7 @@ function Invoke-ProxyCleanup {
 
         $listener = Get-ProxyListener
         if ($listener -and [int]$listener.OwningProcess -ne [int]$script:serverRootPid) {
-            Write-LauncherLog "Cổng $port đã chuyển sang PID khác; chỉ kết thúc PID Proxy đã nhận diện." Yellow
+            Write-LauncherLog "Port $port has moved to another PID; only the identified Proxy PID will be stopped." Yellow
             break
         }
 
@@ -601,22 +678,22 @@ function Invoke-ProxyCleanup {
     }
 
     if (!$serverStopped -and $script:serverRootPid) {
-        Write-LauncherLog "Server chưa tự kết thúc trong $effectiveShutdownGraceSeconds giây." Yellow
+        Write-LauncherLog "The server did not exit within $effectiveShutdownGraceSeconds seconds." Yellow
     }
 
     if ($script:jobHandle -ne [IntPtr]::Zero) {
         if ($script:jobAssignmentFailed) {
-            Write-LauncherLog "Đóng Windows Job Object handle; tiếp tục xác minh và dọn dẹp các process thuộc phiên launcher." Yellow
+            Write-LauncherLog "Closing the process tracking Job Object handle." Yellow
         }
         else {
-            Write-LauncherLog "Đóng Windows Job Object; chỉ các process thuộc phiên launcher sẽ bị kết thúc." Yellow
+            Write-LauncherLog "Closing the process tracking Job Object." Yellow
         }
         try {
             [ProxyProcessContainment]::CloseJob($script:jobHandle)
             $script:jobHandle = [IntPtr]::Zero
         }
         catch {
-            Write-LauncherLog "Không đóng được Job Object: $($_.Exception.Message)" Red
+            Write-LauncherLog "Could not close the Job Object: $($_.Exception.Message)" Red
         }
     }
 
@@ -624,30 +701,37 @@ function Invoke-ProxyCleanup {
     $deadline = (Get-Date).AddSeconds($processCleanupWaitSeconds)
     while ((Get-Date) -lt $deadline) {
         $remainingOwnedProcesses = @()
-        foreach ($ownedId in $script:ownedProcessIdentities.Keys) {
-            try {
-                $current = Get-CimInstance Win32_Process -Filter "ProcessId = $ownedId" -ErrorAction Stop
-                if ($current) {
-                    $identity = $script:ownedProcessIdentities[[int]$ownedId]
-                    $currentCreationTime = ([datetime]$current.CreationDate).ToUniversalTime().Ticks
-                    if ($currentCreationTime -eq [long]$identity.CreationTime) {
-                        $remainingOwnedProcesses += [int]$ownedId
-                    }
+        try {
+            $currentProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+            $currentById = @{}
+            foreach ($item in $currentProcesses) { $currentById[[int]$item.ProcessId] = $item }
+            $protectedChromeIds = Get-ChromeProcessTreeIds -Processes $currentProcesses
+
+            foreach ($ownedId in $script:ownedProcessIdentities.Keys) {
+                $ownedId = [int]$ownedId
+                if ($protectedChromeIds.Contains($ownedId) -or !$currentById.ContainsKey($ownedId)) { continue }
+
+                $current = $currentById[$ownedId]
+                $identity = $script:ownedProcessIdentities[$ownedId]
+                $currentCreationTime = ([datetime]$current.CreationDate).ToUniversalTime().Ticks
+                if ($currentCreationTime -eq [long]$identity.CreationTime) {
+                    $remainingOwnedProcesses += $ownedId
                 }
             }
-            catch {}
         }
+        catch {}
         if ($remainingOwnedProcesses.Count -eq 0) { break }
         Start-Sleep -Milliseconds 250
     }
 
     if ($remainingOwnedProcesses.Count -gt 0) {
-        Write-LauncherLog "Còn $($remainingOwnedProcesses.Count) process thuộc phiên launcher; dùng fallback theo identity đã xác minh." Yellow
+        Write-LauncherLog "$($remainingOwnedProcesses.Count) launcher-owned process(es) remain; using verified identities for fallback cleanup." Yellow
         Stop-OwnedProcessTree -RootPid ([int]$script:serverRootPid)
     }
 
+    Stop-VerifiedProxyChrome
     Remove-OwnerMarker
-    Write-LauncherLog "Cleanup hoàn tất." Green
+    Write-LauncherLog "Cleanup completed." Green
     Write-LauncherLog "========== PROXY SERVER STOPPED ==========" Green
 }
 
@@ -675,11 +759,11 @@ public static class ProxyConsoleLifetime
 '@ -ErrorAction Stop | Out-Null
     }
     if (![ProxyConsoleLifetime]::Install()) {
-        Write-Host "Không đăng ký được Console Control Handler; tiếp tục bằng giám sát thông thường." -ForegroundColor Yellow
+        Write-Host "Could not register the Console Control Handler; continuing with standard monitoring." -ForegroundColor Yellow
     }
 }
 catch {
-    Write-Host "Không thể cài Console Control Handler: $($_.Exception.Message)" -ForegroundColor Yellow
+    Write-Host "Could not install the Console Control Handler: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
 function Get-ConsoleStopReason {
@@ -699,26 +783,26 @@ try {
     Write-LauncherLog "Project directory: $proxyDir"
 
     if (!(Test-Path -LiteralPath (Join-Path $proxyDir "server.js") -PathType Leaf)) {
-        throw "Không tìm thấy server.js trong thư mục dự án: $proxyDir"
+        throw "server.js was not found in the project directory: $proxyDir"
     }
     if (!(Test-Path -LiteralPath $fnm -PathType Leaf)) {
-        throw "Không tìm thấy fnm.exe: $fnm"
+        throw "fnm.exe was not found: $fnm"
     }
 
     Test-NodeRuntimeRequirement
 
     $listener = Get-PortListener -LocalPort $port
     if ($listener) {
-        throw "Cổng $port đang được PID $($listener.OwningProcess) sử dụng. Launcher không nhận quyền sở hữu hoặc dừng tiến trình có sẵn."
+        throw "Port $port is in use by PID $($listener.OwningProcess). The launcher will not claim ownership of or stop an existing process."
     }
     $chromeListener = Get-PortListener -LocalPort 9222
     if ($chromeListener -or (Test-ChromeDebuggingReady)) {
         $chromePid = if ($chromeListener) { [int]$chromeListener.OwningProcess } else { "unknown" }
-        throw "Cổng Chrome DevTools 9222 đã được sử dụng (PID $chromePid). Launcher sẽ không kết nối hoặc đóng Chrome có sẵn."
+        throw "Chrome DevTools port 9222 is already in use (PID $chromePid). The launcher will not connect to or close the existing Chrome instance."
     }
 
     Initialize-ProcessContainment
-    Write-LauncherLog "Đang khởi động Proxy bằng Node.js v$nodeRuntimeVersion..."
+    Write-LauncherLog "Starting the Proxy with Node.js v$nodeRuntimeVersion..."
     $script:serverProcess = Start-Process -FilePath $fnm `
         -ArgumentList @("exec", "--using=$nodeRuntimeVersion", "node", "server.js") `
         -WorkingDirectory $proxyDir `
@@ -742,14 +826,14 @@ try {
         $script:serverProcess.Refresh()
         if ($script:serverProcess.HasExited) {
             Write-ProxyOutput
-            throw "Tiến trình Proxy đã thoát. Xem launcher và proxy logs trong $logDir"
+            throw "The Proxy process exited. Check the launcher and proxy logs in $logDir"
         }
 
         $listener = Get-ProxyListener
         if ($listener) {
             $listenerPid = [int]$listener.OwningProcess
             if (!(Test-StartedProxyProcess -ProcessId $listenerPid)) {
-                throw "Cổng $port đã được một tiến trình không thuộc lần khởi chạy này chiếm (PID $listenerPid). Không can thiệp tiến trình đó."
+                throw "Port $port was taken by a process outside this launch (PID $listenerPid). The process will not be modified."
             }
 
             $script:serverRootPid = $listenerPid
@@ -761,8 +845,8 @@ try {
             }
         }
     }
-    if (!$chatGPTReady) { throw "ChatGPT status chưa READY trong $startupTimeoutSeconds giây." }
-    Write-LauncherLog "GET /status xác nhận ChatGPT Temporary Chat READY." Green
+    if (!$chatGPTReady) { throw "ChatGPT and Gemini startup checks did not complete within $startupTimeoutSeconds seconds." }
+    Write-LauncherLog "GET /status confirms the ChatGPT Temporary Chat is READY." Green
 
     $geminiReady = $false
     $deadline = (Get-Date).AddSeconds($readyTimeoutSeconds)
@@ -772,11 +856,12 @@ try {
         if (Test-GeminiReady) { $geminiReady = $true; break }
         Start-Sleep -Milliseconds 250
     }
-    if (!$geminiReady) { throw "GET /status?provider=gemini không READY trong $readyTimeoutSeconds giây." }
-    Write-LauncherLog "GET /status?provider=gemini xác nhận Gemini Temporary Chat READY." Green
+    if (!$geminiReady) { throw "GET /status?provider=gemini did not report READY within $readyTimeoutSeconds seconds." }
+    Write-LauncherLog "GET /status?provider=gemini confirms the Gemini Temporary Chat is READY." Green
+    Write-LauncherLog "Both provider readiness checks are complete." Green
 
-    if (!(Test-ModelsReady)) { throw "/v1/models chưa công bố đủ model gpt-4o và gemini." }
-    Write-LauncherLog "/v1/models xác nhận gpt-4o và gemini." Green
+    if (!(Test-ModelsReady)) { throw "/v1/models did not advertise both gpt-4o and gemini." }
+    Write-LauncherLog "/v1/models confirms gpt-4o and gemini." Green
 
     $browserReady = $false
     $deadline = (Get-Date).AddSeconds($readyTimeoutSeconds)
@@ -789,25 +874,26 @@ try {
         }
         Start-Sleep -Milliseconds 250
     }
-    if (!$browserReady) { throw "CDP 127.0.0.1:9222 hoặc các tab ChatGPT/Gemini chưa sẵn sàng." }
+    if (!$browserReady) { throw "CDP at 127.0.0.1:9222 or the ChatGPT/Gemini tabs are not ready." }
     Protect-StartedProcessTree
     Write-ProxyOutput
-    Write-LauncherLog "CDP 9222 và hai tab ChatGPT/Gemini đã được xác nhận." Green
+    Write-LauncherLog "CDP 9222 and both ChatGPT/Gemini tabs are confirmed ready." Green
 
     Write-LauncherLog "========== PROXY SERVER READY ==========" Green
     Write-Host ""
-    Write-Host "PROXY SERVER ĐANG HOẠT ĐỘNG" -ForegroundColor Green
+    Write-Host "PROXY SERVER IS RUNNING" -ForegroundColor Green
     Write-Host "Project: $proxyDir"
     Write-Host "API Base URL: http://127.0.0.1:$port/v1"
     Write-Host "Status: $statusUrl"
     Write-Host "Chrome Debugging: $chromeDebugUrl"
     Write-Host "Providers: ChatGPT Temporary Chat + Gemini Temporary Chat"
+    Write-Host "Both providers are ready. You can now send requests to the proxy." -ForegroundColor Green
     Write-Host "Launcher log: $launcherLog"
     Write-Host "Proxy log: $proxyLog"
     Write-Host "Proxy error log: $proxyErrorLog"
     Write-Host ""
-    Write-Host "Cửa sổ này phải được giữ mở khi Proxy hoạt động." -ForegroundColor Cyan
-    Write-Host "Nhấn Ctrl+C hoặc đóng cửa sổ để dừng Proxy và Chrome." -ForegroundColor Cyan
+    Write-Host "Keep this window open while the Proxy is running." -ForegroundColor Cyan
+    Write-Host "Press Ctrl+C or close this window to stop the Proxy and Chrome." -ForegroundColor Cyan
 
     while ($true) {
         Write-ProxyOutput
@@ -819,15 +905,15 @@ try {
 
         $listener = Get-ProxyListener
         if (!$listener) {
-            Invoke-ProxyCleanup -Reason "Proxy Server không còn lắng nghe trên cổng $port."
+            Invoke-ProxyCleanup -Reason "The Proxy Server is no longer listening on port $port."
             break
         }
         if ([int]$listener.OwningProcess -ne [int]$script:serverRootPid) {
-            Invoke-ProxyCleanup -Reason "PID sở hữu cổng $port đã thay đổi bất thường."
+            Invoke-ProxyCleanup -Reason "The PID owning port $port changed unexpectedly."
             break
         }
         if (!(Test-ChromeDebuggingReady) -or !(Test-ProviderTabsReady)) {
-            Invoke-ProxyCleanup -Reason "Chrome hoặc tab ChatGPT/Gemini đã bị đóng, crash hoặc mất kết nối."
+            Invoke-ProxyCleanup -Reason "Chrome or a ChatGPT/Gemini tab was closed, crashed, or disconnected."
             break
         }
     }
@@ -838,18 +924,18 @@ catch {
     Write-LauncherLog "ERROR: $message" Red
 
     if (!$script:cleanupStarted -and $script:startedByLauncher) {
-        try { Invoke-ProxyCleanup -Reason "Launcher gặp lỗi: $message" }
-        catch { Write-LauncherLog "Lỗi trong quá trình cleanup: $($_.Exception.Message)" Red }
+        try { Invoke-ProxyCleanup -Reason "Launcher error: $message" }
+        catch { Write-LauncherLog "Cleanup failed: $($_.Exception.Message)" Red }
     }
 
     Write-Host ""
-    Write-Host "========== KHỞI ĐỘNG/GIÁM SÁT PROXY THẤT BẠI ==========" -ForegroundColor Red
-    Write-Host "Nguyên nhân: $message" -ForegroundColor Red
+    Write-Host "========== PROXY STARTUP/MONITORING FAILED ==========" -ForegroundColor Red
+    Write-Host "Reason: $message" -ForegroundColor Red
     Write-Host "Launcher log: $launcherLog"
     Write-Host "Proxy log: $proxyLog"
     Write-Host "Proxy error log: $proxyErrorLog"
     Write-Host ""
-    Write-Host "Cửa sổ PowerShell sẽ được giữ mở để bạn xem lỗi." -ForegroundColor Cyan
+    Write-Host "This PowerShell window will remain open so you can review the error." -ForegroundColor Cyan
 }
 finally {
     if ($script:jobHandle -ne [IntPtr]::Zero) {
@@ -857,7 +943,7 @@ finally {
             [ProxyProcessContainment]::CloseJob($script:jobHandle)
             $script:jobHandle = [IntPtr]::Zero
         }
-        catch { Write-LauncherLog "Không đóng được Windows Job Object trong finally: $($_.Exception.Message)" Red }
+        catch { Write-LauncherLog "Could not close the Windows Job Object in finally: $($_.Exception.Message)" Red }
     }
     try { Write-ProxyOutput } catch {}
     Close-ProxyOutputReaders
@@ -866,7 +952,7 @@ finally {
 
 if ($script:launcherFailed) {
     Write-Host ""
-    [void](Read-Host "Nhấn Enter để đóng cửa sổ sau khi đã kiểm tra log")
+    [void](Read-Host "Press Enter to close this window after reviewing the logs")
     exit 1
 }
 

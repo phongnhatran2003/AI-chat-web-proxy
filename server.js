@@ -26,6 +26,49 @@ function enqueue(task) {
   return result;
 }
 
+let startupChecksPromise = Promise.resolve();
+let startupChecksComplete = true;
+
+// Check each provider independently so one unavailable tab does not hide the other's status.
+async function checkProviderStartup(provider, initialize) {
+  console.log(`[Startup] Checking ${provider} tab...`);
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      await initialize(attempt === 1 ? undefined : 30000);
+      console.log(`[Startup] ${provider} tab: READY`);
+      return true;
+    } catch (error) {
+      if (attempt === 1) {
+        console.warn(`[Startup] ${provider} tab check failed: ${error.message}. Retrying once...`);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        continue;
+      }
+
+      console.error(`[Startup] ${provider} tab: NOT READY - ${error.message}`);
+      return false;
+    }
+  }
+}
+
+// Open and verify both provider tabs concurrently before accepting browser work.
+async function initializeProviderTabs() {
+  console.log("[Startup] Opening ChatGPT and Gemini tabs concurrently...");
+
+  const [chatGPTReady, geminiReady] = await Promise.all([
+    checkProviderStartup("ChatGPT", ensureBrowserReady),
+    checkProviderStartup("Gemini", ensureGeminiReady)
+  ]);
+
+  if (chatGPTReady && geminiReady) {
+    console.log("[Startup] Both provider tabs are ready. You can now send requests to the proxy.");
+  } else {
+    console.error("[Startup] Startup checks finished, but one or more provider tabs are not ready. Check the errors above before sending requests.");
+  }
+
+  return { chatgpt: chatGPTReady, gemini: geminiReady };
+}
+
 // ---------- Chat Completions ----------
 
 // Route a completion request to the selected website provider and shape its response.
@@ -179,6 +222,7 @@ console.log(
 
   try {
     console.log("Request received");
+    await startupChecksPromise;
 
     const reply = await enqueue(async () => {
       if (useGemini) {
@@ -266,6 +310,15 @@ app.get("/status", async (req, res) => {
       ? "gemini"
       : "chatgpt";
 
+    if (!startupChecksComplete) {
+      return res.status(503).json({
+        status: "starting",
+        provider
+      });
+    }
+
+    await startupChecksPromise;
+
     await enqueue(async () => {
       if (provider === "gemini") {
         await ensureGeminiReady();
@@ -330,7 +383,7 @@ app.post("/shutdown", (req, res) => {
 
 // ---------- Start ----------
 
-// Bind only to loopback and prepare the ChatGPT browser session on startup.
+// Bind only to loopback and prepare both provider browser tabs on startup.
 app.listen(port, "127.0.0.1", async () => {
   console.log("-----------------------------------");
   console.log(`ChatGPT Web Proxy: http://127.0.0.1:${port}`);
@@ -338,10 +391,8 @@ app.listen(port, "127.0.0.1", async () => {
   console.log("Request queue: enabled");
   console.log("-----------------------------------");
 
-  try {
-    await ensureBrowserReady();
-    console.log("Browser initialized");
-  } catch (err) {
-    console.error("Browser initialization failed:", err.message);
-  }
+  startupChecksComplete = false;
+  startupChecksPromise = initializeProviderTabs().finally(() => {
+    startupChecksComplete = true;
+  });
 });

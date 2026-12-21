@@ -11,21 +11,21 @@ $powerShellPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\pow
 
 try {
     if (!(Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
-        throw "Không tìm thấy start-proxy-server.ps1 trong thư mục công cụ: $toolsDir"
+        throw "start-proxy-server.ps1 was not found in the tools directory: $toolsDir"
     }
 
     if (!(Test-Path -LiteralPath $powerShellPath -PathType Leaf)) {
-        throw "Không tìm thấy Windows PowerShell: $powerShellPath"
+        throw "Windows PowerShell was not found: $powerShellPath"
     }
 
     $serverJs = Join-Path $projectDir "server.js"
 
     if (!(Test-Path -LiteralPath $serverJs -PathType Leaf)) {
-        throw "Không tìm thấy server.js tại thư mục gốc được suy ra từ script: $projectDir"
+        throw "server.js was not found in the project root inferred from the script: $projectDir"
     }
 
     if (!(Test-Path -LiteralPath $desktopDir -PathType Container)) {
-        throw "Không tìm thấy Desktop của người dùng hiện tại: $desktopDir"
+        throw "The current user's Desktop directory was not found: $desktopDir"
     }
 
     $wshShell = New-Object -ComObject WScript.Shell

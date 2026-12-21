@@ -38,8 +38,7 @@ const SELECTORS = {
 
 let browser, page;
 let browserConnected = false;
-let chromeStartedByProxy = false;
-let chromeProcessPid = null;
+let browserConnectionPromise = null;
 // ---------- Temporary Chat Usage Monitor ----------
 
 // Usage thresholds are recorded for monitoring; automatic rollover is not implemented.
@@ -260,8 +259,6 @@ async function ensureChromeStarted() {
     console.error("Chrome launch error:", err.message);
   });
 
-  chromeProcessPid = chromeProcess.pid;
-  chromeStartedByProxy = true;
   chromeProcess.unref();
 
   console.log("Chrome process started");
@@ -285,48 +282,58 @@ async function ensureChromeStarted() {
 
 // ---------- Shared browser connection ----------
 
-// Connect Puppeteer to Chrome, starting the browser first if necessary.
+// Connect Puppeteer to Chrome once, sharing an in-flight connection across providers.
 async function connectBrowser() {
   if (browser && browserConnected) return browser;
 
-  await ensureChromeStarted();
+  if (!browserConnectionPromise) {
+    browserConnectionPromise = (async () => {
+      await ensureChromeStarted();
 
-  try {
-    console.log("Connecting to Chrome...");
+      try {
+        console.log("Connecting to Chrome...");
 
-    browser = await puppeteer.connect({
-      browserURL: CHROME_DEBUG_URL,
-      defaultViewport: null,
-    });
+        browser = await puppeteer.connect({
+          browserURL: CHROME_DEBUG_URL,
+          defaultViewport: null,
+        });
 
-  } catch (err) {
-    throw new ApiError(
-      `Cannot connect to Chrome: ${err.message}`,
-      {
-        type: "server_error",
-        code: "chrome_connection_failed",
-        status: 500,
+      } catch (err) {
+        throw new ApiError(
+          `Cannot connect to Chrome: ${err.message}`,
+          {
+            type: "server_error",
+            code: "chrome_connection_failed",
+            status: 500,
+          }
+        );
       }
-    );
+
+      browserConnected = true;
+
+      browser.on("disconnected", () => {
+        browserConnected = false;
+        browser = null;
+        page = null;
+
+        console.log("Chrome connection disconnected");
+      });
+
+      return browser;
+    })();
   }
 
-  browserConnected = true;
-
-  browser.on("disconnected", () => {
-    browserConnected = false;
-    browser = null;
-    page = null;
-
-    console.log("Chrome connection disconnected");
-  });
-
-  return browser;
+  try {
+    return await browserConnectionPromise;
+  } finally {
+    browserConnectionPromise = null;
+  }
 }
 
 // ---------- Browser initialization ----------
 
 // Locate or open ChatGPT, wait for its composer, and enable Temporary Chat.
-async function initBrowser() {
+async function initBrowser(composerTimeout = 120000) {
   await connectBrowser();
 
   const pages = await browser.pages();
@@ -349,7 +356,7 @@ async function initBrowser() {
   // Wait until the ChatGPT message composer is available.
   await page.waitForSelector(SELECTORS.textarea, {
     visible: true,
-    timeout: 120000,
+    timeout: composerTimeout,
   });
 
   console.log("Connected to Chrome");
@@ -366,10 +373,10 @@ async function initBrowser() {
 
 // ---------- Browser readiness ----------
 // Restore the ChatGPT tab or browser connection when either is unavailable.
-async function ensureBrowserReady() {
+async function ensureBrowserReady(composerTimeout = 120000) {
   if (!browser || !browserConnected) {
     console.log("Connecting to existing Chrome...");
-    await initBrowser();
+    await initBrowser(composerTimeout);
     return;
   }
 
@@ -389,11 +396,12 @@ async function ensureBrowserReady() {
       });
     }
 
-    await page.waitForSelector(SELECTORS.textarea, {
-      visible: true,
-      timeout: 120000,
-    });
   }
+
+  await page.waitForSelector(SELECTORS.textarea, {
+    visible: true,
+    timeout: composerTimeout,
+  });
 }
 
 // ---------- Input and navigation ----------
@@ -1871,84 +1879,17 @@ module.exports = {
   deleteCurrentChat,
   reloadPage,
   deleteAllChat,
-  // Close the Chrome process only when this module started it; otherwise disconnect.
+  // Disconnect Puppeteer without closing Chrome, whose process ownership is not reliable.
   closeBrowser: async () => {
     try {
       await sleep(500);
     } catch {}
 
-    const browserToClose = browser;
-    const ownedChromePid = chromeStartedByProxy ? chromeProcessPid : null;
-
-    // Close a proxy-owned Chrome process gracefully through Puppeteer first.
-    if (chromeStartedByProxy) {
-      if (browserToClose) {
-        console.log("Closing Chrome gracefully through Puppeteer...");
-
-        let closeTimer;
-
-        try {
-          await Promise.race([
-            browserToClose.close(),
-            new Promise((_, reject) => {
-              closeTimer = setTimeout(
-                () => reject(new Error("Chrome graceful shutdown timeout")),
-                5000
-              );
-            })
-          ]);
-
-          console.log("Puppeteer closed Chrome.");
-        } catch (err) {
-          console.error("Puppeteer close failed:", err.message);
-        } finally {
-          if (closeTimer) clearTimeout(closeTimer);
-        }
-      }
-
-      // Fall back to terminating only the Chrome process tree started by this proxy.
-      if (ownedChromePid) {
-        let chromeStillRunning = false;
-
-        try {
-          process.kill(ownedChromePid, 0);
-          chromeStillRunning = true;
-        } catch {}
-
-        if (chromeStillRunning) {
-          console.log(
-            `Chrome PID ${ownedChromePid} is still running. Using taskkill fallback...`
-          );
-
-          await new Promise((resolve) => {
-            const killer = spawn(
-              "taskkill.exe",
-              ["/PID", String(ownedChromePid), "/T", "/F"],
-              {
-                windowsHide: true,
-                stdio: "ignore"
-              }
-            );
-
-            killer.on("error", (err) => {
-              console.error("taskkill launch failed:", err.message);
-              resolve();
-            });
-
-            killer.on("close", (code) => {
-              console.log(`Chrome taskkill finished with code ${code}.`);
-              resolve();
-            });
-          });
-        } else {
-          console.log("Chrome process has already exited.");
-        }
-      }
-    } else if (browserToClose) {
-      // Chrome không do Proxy tạo: chỉ ngắt kết nối.
+    const browserToDisconnect = browser;
+    if (browserToDisconnect) {
       try {
-        console.log("Disconnecting from externally managed Chrome...");
-        browserToClose.disconnect();
+        console.log("Disconnecting from Chrome without closing its process...");
+        browserToDisconnect.disconnect();
       } catch (err) {
         console.error("Chrome disconnect error:", err.message);
       }
@@ -1957,7 +1898,6 @@ module.exports = {
     browser = null;
     page = null;
     browserConnected = false;
-    chromeStartedByProxy = false;
-    chromeProcessPid = null;
+    browserConnectionPromise = null;
   }
 };

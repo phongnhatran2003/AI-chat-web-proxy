@@ -6,15 +6,15 @@ const { connectBrowser, buildChatRequest, ApiError } = require("./browser");
 const GEMINI_URL = process.env.GEMINI_URL || "https://gemini.google.com/app";
 
 const GEMINI_SELECTORS = {
-  prompt: '[data-test-id="prompt-input"][contenteditable="true"]',
-  tempChatButton: '[data-test-id="temp-chat-button"]',
+  prompt: '[role="textbox"][contenteditable="true"]',
+  tempChatButton: 'button[aria-label*="temporary chat" i], button[aria-label*="cuộc trò chuyện tạm thời" i]',
   legacyTempChatButton: ".temp-chat-button button",
-  newChatButton: '[data-test-id="new-chat-button"]',
-  response: '[data-test-id="model-response"]',
-  userQuery: '[data-test-id="user-query"]',
-  sendButton: '[data-test-id="send-button"]',
-  stopButton: '[data-test-id="stop-button"]',
-  attachmentTile: '[data-test-id="attachment-tile"]',
+  newChatButton: '[data-test-id="new-chat-button"], button[aria-label*="new chat" i], button[aria-label*="cuộc trò chuyện mới" i]',
+  response: '[data-test-id="model-response"], model-response',
+  userQuery: '[data-test-id="user-query"], user-query',
+  sendButton: '[data-test-id="send-button"], button[aria-label*="send" i], button[aria-label*="gửi tin nhắn" i]',
+  stopButton: '[data-test-id="stop-button"], button[aria-label*="stop" i], button[aria-label*="dừng" i]',
+  attachmentTile: '[data-test-id="attachment-tile"], gem-media-attachment, .gem-attachment-tile',
   fileInput: 'input[type="file"][multiple]:not([webkitdirectory])'
 };
 
@@ -26,7 +26,7 @@ function sleep(ms) {
 }
 
 // Connect to Chrome, open Gemini when needed, and verify its prompt is available.
-async function ensureGeminiReady() {
+async function ensureGeminiReady(composerTimeout = 120000) {
   const browser = await connectBrowser();
   const pages = await browser.pages();
 
@@ -43,7 +43,7 @@ async function ensureGeminiReady() {
   try {
     await geminiPage.waitForSelector(GEMINI_SELECTORS.prompt, {
       visible: true,
-      timeout: 120000
+      timeout: composerTimeout
     });
   } catch {
     throw new ApiError(
@@ -65,8 +65,102 @@ async function readTempChatState() {
     const button = document.querySelector(selectors.tempChatButton) ||
       document.querySelector(selectors.legacyTempChatButton);
 
-    return button ? button.getAttribute("aria-pressed") : null;
+    if (!button) return null;
+
+    const pressed = button.getAttribute("aria-pressed");
+    if (pressed !== null) return pressed;
+
+    const label = button.getAttribute("aria-label") || "";
+    if (/\b(turn off|disable)\b|tắt/i.test(label)) return "true";
+    if (/\b(turn on|enable)\b|bật/i.test(label)) return "false";
+    return null;
   }, GEMINI_SELECTORS);
+}
+
+// Fall back to a DOM click only when another element intercepts the pointer click.
+async function clickGeminiTemporaryChatButton(button) {
+  try {
+    await button.click();
+  } catch (error) {
+    if (!/Node is covered by <[^>]+> at the click point/i.test(error.message)) {
+      throw error;
+    }
+
+    console.warn("[Gemini] Temporary Chat button is covered; retrying with a DOM click.");
+    await button.evaluate(element => {
+      if (!element.isConnected) {
+        throw new Error("Gemini Temporary Chat button is no longer attached");
+      }
+      if (element.disabled || element.getAttribute("aria-disabled") === "true") {
+        throw new Error("Gemini Temporary Chat button is disabled");
+      }
+
+      element.click();
+    });
+  }
+}
+
+// Repair unescaped quotes in JSON-shaped replies without changing valid output.
+function normalizeGeminiJsonReply(reply) {
+  const text = String(reply);
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return text;
+
+  try {
+    JSON.parse(trimmed);
+    return text;
+  } catch {}
+
+  let repaired = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const character = trimmed[index];
+
+    if (!inString) {
+      if (character === '"') inString = true;
+      repaired += character;
+      continue;
+    }
+
+    if (escaped) {
+      repaired += character;
+      escaped = false;
+      continue;
+    }
+
+    if (character === "\\") {
+      repaired += character;
+      escaped = true;
+      continue;
+    }
+
+    if (character === '"') {
+      let nextIndex = index + 1;
+      while (/\s/.test(trimmed[nextIndex] || "")) nextIndex += 1;
+      const nextCharacter = trimmed[nextIndex];
+
+      if (!nextCharacter || [",", ":", "}", "]"].includes(nextCharacter)) {
+        inString = false;
+        repaired += character;
+      } else {
+        repaired += '\\"';
+      }
+      continue;
+    }
+
+    repaired += character;
+  }
+
+  if (inString) return text;
+
+  try {
+    JSON.parse(repaired);
+    return repaired;
+  } catch {
+    return text;
+  }
 }
 
 // Start an empty Gemini conversation and ensure Temporary Chat is enabled.
@@ -121,13 +215,19 @@ async function startNewGeminiTemporaryChat() {
       );
     }
 
-    await tempButton.click();
+    await clickGeminiTemporaryChatButton(tempButton);
 
     try {
       await geminiPage.waitForFunction(selectors => {
         const button = document.querySelector(selectors.tempChatButton) ||
           document.querySelector(selectors.legacyTempChatButton);
-        return button?.getAttribute("aria-pressed") === "true";
+        if (!button) return false;
+
+        const pressed = button.getAttribute("aria-pressed");
+        if (pressed !== null) return pressed === "true";
+
+        const label = button.getAttribute("aria-label") || "";
+        return /\b(turn off|disable)\b|tắt/i.test(label);
       }, { timeout: 20000 }, GEMINI_SELECTORS);
     } catch {
       throw new ApiError("Could not enable Gemini Temporary Chat", {
@@ -247,7 +347,8 @@ async function fillGeminiPrompt(text) {
   }
 
   const actualText = await geminiPage.$eval(selector, element => element.innerText);
-  if (actualText !== expectedText) {
+  const normalize = value => String(value).replace(/\r\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
+  if (normalize(actualText) !== normalize(expectedText)) {
     throw new ApiError("Gemini prompt input did not match the requested text", {
       type: "server_error",
       code: "gemini_prompt_verification_failed",
@@ -281,7 +382,9 @@ async function extractGeminiReply() {
   return geminiPage.evaluate(selectors => {
     const responses = Array.from(document.querySelectorAll(selectors.response));
     const latestResponse = responses[responses.length - 1];
-    const source = latestResponse?.querySelector("[data-model-response-turn-id]");
+    const source = latestResponse?.querySelector(
+      "model-response-content .markdown, [data-model-response-turn-id]"
+    );
     if (!source) return "";
 
     const clone = source.cloneNode(true);
@@ -323,7 +426,7 @@ async function waitForGeminiReply() {
   await geminiPage.waitForFunction(selectors => {
     const responses = Array.from(document.querySelectorAll(selectors.response));
     const latestResponse = responses[responses.length - 1];
-    return latestResponse?.getAttribute("data-turn-status") === "settled" &&
+    return latestResponse?.querySelector(".response-footer.complete") &&
       !document.querySelector(selectors.stopButton);
   }, { timeout: 600000, polling: 300 }, GEMINI_SELECTORS);
 
@@ -356,13 +459,18 @@ async function sendGeminiMessage(messages) {
   await fillGeminiPrompt(request.fullMessage);
   await clickGeminiSend();
 
-  const reply = (await waitForGeminiReply()).trim();
+  const rawReply = (await waitForGeminiReply()).trim();
+  const reply = normalizeGeminiJsonReply(rawReply);
   if (!reply) {
     throw new ApiError("Gemini returned an empty response", {
       type: "server_error",
       code: "gemini_invalid_reply",
       status: 502
     });
+  }
+
+  if (reply !== rawReply) {
+    console.warn("[Gemini] Repaired unescaped quotation marks in JSON reply.");
   }
 
   if (/^\/app\/[^/]+/.test(new URL(geminiPage.url()).pathname)) {
@@ -374,5 +482,7 @@ async function sendGeminiMessage(messages) {
 
 module.exports = {
   ensureGeminiReady,
-  sendGeminiMessage
+  sendGeminiMessage,
+  clickGeminiTemporaryChatButton,
+  normalizeGeminiJsonReply
 };
