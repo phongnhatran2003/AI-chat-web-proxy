@@ -21,6 +21,7 @@
 - [English](#english)
   - [Overview](#overview)
   - [Requirements](#requirements)
+  - [Demo video](#demo-video)
   - [Install and run](#install-and-run)
   - [Connect OpenAI-compatible apps](#connect-openai-compatible-apps)
   - [Configuration](#configuration)
@@ -32,6 +33,7 @@
 - [Tiếng Việt](#tiếng-việt)
   - [Tổng quan](#tổng-quan)
   - [Yêu cầu](#yêu-cầu)
+  - [Video demo](#video-demo)
   - [Cài đặt và khởi chạy](#cài-đặt-và-khởi-chạy)
   - [Kết nối ứng dụng OpenAI-compatible](#kết-nối-ứng-dụng-openai-compatible)
   - [Cấu hình](#cấu-hình)
@@ -78,6 +80,10 @@ Each request starts a fresh Temporary Chat. System and developer messages are co
 - A Gemini account signed in to the same profile if you intend to use Gemini.
 
 The proxy starts Chrome with a dedicated user-data directory by default. Sign in to the provider websites in that Chrome window; signing in to a different Chrome profile will not authenticate this proxy.
+
+### Demo video
+
+https://github.com/user-attachments/assets/c0ec8ee1-c669-482d-98e3-3c0b0c3b10e7
 
 ### Install and run
 
@@ -292,6 +298,10 @@ Mỗi yêu cầu tạo một Temporary Chat mới. Tin nhắn system và develop
 - Nếu dùng Gemini, có tài khoản Gemini đăng nhập trong cùng hồ sơ đó.
 
 Mặc định proxy khởi chạy Chrome với một thư mục dữ liệu riêng. Hãy đăng nhập các website trong chính cửa sổ Chrome đó; đăng nhập ở hồ sơ Chrome khác sẽ không xác thực cho proxy.
+
+### Video demo
+
+https://github.com/user-attachments/assets/c0ec8ee1-c669-482d-98e3-3c0b0c3b10e7
 
 ### Cài đặt và khởi chạy
 
